@@ -1,19 +1,25 @@
 import os
 import json
+import time
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(override=True)
 
 def enrich_with_ai(df_results, config_text: str, vendor: str, framework: str):
     """
     Uses Gemini to generate context-aware risk analysis and exact CLI remediation
-    for failed controls. Falls back gracefully if no API key is configured.
+    for failed controls. Includes automatic retry and model fallback for 503/429 spikes.
+    Returns: (df_results, ai_active: bool, error_message: str | None)
     """
+    load_dotenv(override=True)
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     failed_rows = df_results[df_results["Status"] == "FAIL"]
 
-    if failed_rows.empty or not api_key or api_key == "your_api_key_here":
-        return df_results, False
+    if failed_rows.empty:
+        return df_results, False, None
+
+    if not api_key or api_key == "your_api_key_here":
+        return df_results, False, None
 
     try:
         from google import genai
@@ -38,10 +44,30 @@ def enrich_with_ai(df_results, config_text: str, vendor: str, framework: str):
         {{"CIS-1.1.1": {{"insight": "...", "cli": "..."}}}}
         """
 
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-        )
+        response = None
+        last_err = None
+        fallback_models = ["gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash-lite"]
+
+        for model_name in fallback_models:
+            for attempt in range(2):
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                    )
+                    break
+                except Exception as e:
+                    last_err = e
+                    if "503" in str(e) or "429" in str(e):
+                        time.sleep(1.5)
+                        continue
+                    break
+            if response is not None:
+                break
+
+        if response is None:
+            raise last_err
+
         raw_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
         ai_data = json.loads(raw_text)
 
@@ -51,8 +77,9 @@ def enrich_with_ai(df_results, config_text: str, vendor: str, framework: str):
                 df_results.at[idx, "AI Risk & Remediation"] = ai_data[rule_id].get("insight", row["AI Risk & Remediation"])
                 df_results.at[idx, "Remediation CLI"] = ai_data[rule_id].get("cli", row["Remediation CLI"])
 
-        return df_results, True
+        return df_results, True, None
 
     except Exception as e:
-        print(f"AI Enrichment fallback triggered: {e}")
-        return df_results, False
+        err_str = str(e)
+        print(f"AI Enrichment fallback triggered: {err_str}")
+        return df_results, False, err_str

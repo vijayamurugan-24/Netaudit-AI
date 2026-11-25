@@ -83,33 +83,41 @@ with tab_paste:
         configs_to_audit.append((dev_name, pasted_text))
 
 # --- RUN AUDIT ---
-if st.button("🚀 Run Compliance Audit", type="primary", use_container_width=True):
+if st.button("🚀 Run Compliance Audit", type="primary", width="stretch"):
     if not configs_to_audit:
         st.warning("Please upload at least one config file or enter raw configuration text.")
     else:
         all_results = []
         ai_used_any = False
+        ai_error_msg = None
 
         with st.spinner("Auditing device configurations & generating AI remediation..."):
             for dev_name, cfg_text in configs_to_audit:
                 df_dev = evaluate_rules(cfg_text, vendor, dev_name)
                 if enable_ai:
-                    df_dev, ai_active = enrich_with_ai(df_dev, cfg_text, vendor, framework)
+                    df_dev, ai_active, err = enrich_with_ai(df_dev, cfg_text, vendor, framework)
                     ai_used_any = ai_used_any or ai_active
+                    if err:
+                        ai_error_msg = err
                 all_results.append(df_dev)
 
         final_df = pd.concat(all_results, ignore_index=True)
-
-        if enable_ai and not ai_used_any:
-            st.info("ℹ️ Running in Offline Rule-Engine Mode (add `GEMINI_API_KEY` in `.env` for dynamic LLM remediation).")
-        elif ai_used_any:
-            st.success("✨ Live Gemini AI Risk & Context Remediation applied.")
 
         # --- EXECUTIVE METRICS ---
         total = len(final_df)
         failed = len(final_df[final_df["Status"] == "FAIL"])
         passed = total - failed
         score = int((passed / total) * 100) if total > 0 else 0
+
+        if enable_ai:
+            if ai_used_any:
+                st.success("✨ Live Gemini AI Risk & Context Remediation applied.")
+            elif failed == 0:
+                st.success("✅ 100% Compliant — No violations found requiring AI remediation.")
+            elif ai_error_msg:
+                st.warning(f"⚠️ Offline Rule-Engine Fallback active ({ai_error_msg})")
+            else:
+                st.info("ℹ️ Running in Offline Rule-Engine Mode (add `GEMINI_API_KEY` in `.env` for dynamic LLM remediation).")
 
         st.divider()
         m1, m2, m3, m4 = st.columns(4)
@@ -120,7 +128,7 @@ if st.button("🚀 Run Compliance Audit", type="primary", use_container_width=Tr
 
         # --- FINDINGS TABLE ---
         st.subheader("📋 Detailed Audit Findings")
-        st.dataframe(final_df, use_container_width=True, hide_index=True)
+        st.dataframe(final_df, width="stretch", hide_index=True)
 
         # --- REMEDIATION PLAYBOOKS PER DEVICE ---
         failed_df = final_df[final_df["Status"] == "FAIL"]
