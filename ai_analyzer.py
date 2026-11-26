@@ -1,29 +1,44 @@
 import os
 import json
 import time
+import streamlit as st
 from dotenv import load_dotenv
 
 load_dotenv(override=True)
 
+def _get_api_key() -> str:
+    """Fetches GEMINI_API_KEY from Streamlit Secrets (Cloud) or .env (Local)."""
+    try:
+        if "GEMINI_API_KEY" in st.secrets:
+            return str(st.secrets["GEMINI_API_KEY"]).strip()
+    except Exception:
+        pass
+    load_dotenv(override=True)
+    return os.getenv("GEMINI_API_KEY", "").strip()
+
 def enrich_with_ai(df_results, config_text: str, vendor: str, framework: str):
     """
-    Uses Gemini to generate context-aware risk analysis and exact CLI remediation
-    for failed controls. Includes automatic retry and model fallback for 503/429 spikes.
+    Uses Gemini (v1beta) to generate context-aware risk analysis and exact CLI
+    remediation for failed controls, with automatic retry and model fallback.
     Returns: (df_results, ai_active: bool, error_message: str | None)
     """
-    load_dotenv(override=True)
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = _get_api_key()
     failed_rows = df_results[df_results["Status"] == "FAIL"]
 
     if failed_rows.empty:
         return df_results, False, None
 
     if not api_key or api_key == "your_api_key_here":
-        return df_results, False, None
+        return df_results, False, "Missing GEMINI_API_KEY in environment or Streamlit Secrets."
 
     try:
         from google import genai
-        client = genai.Client(api_key=api_key)
+        from google.genai import types
+
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(api_version="v1beta")
+        )
 
         violations = failed_rows[["Rule ID", "Control", "Severity", "Matched Line"]].to_dict(orient="records")
         prompt = f"""
